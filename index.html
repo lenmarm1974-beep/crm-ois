@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<meta name="theme-color" content="#1f4e79">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>CRM наружного освещения</title>
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<style>
+body{font-family:system-ui,-apple-system,sans-serif;margin:0;background:#f4f6f8;color:#222;padding-bottom:24px}
+header{background:#1f4e79;color:#fff;padding:14px 16px;font-size:18px;font-weight:600;display:flex;justify-content:space-between;align-items:center}
+nav{display:flex;background:#fff;border-bottom:1px solid #ddd;position:sticky;top:0;z-index:10}
+nav button{flex:1;padding:12px 4px;border:0;background:none;font-size:14px;color:#444;cursor:pointer}
+nav button.active{border-bottom:3px solid #1f4e79;font-weight:600;color:#1f4e79}
+main{padding:12px;max-width:640px;margin:0 auto}
+.card{background:#fff;border-radius:8px;padding:12px;margin-bottom:10px;box-shadow:0 1px 2px rgba(0,0,0,.08)}
+.card h3{margin:0 0 8px;font-size:16px}
+.card small{color:#666;display:block;margin-top:4px}
+input,select,textarea{width:100%;box-sizing:border-box;padding:10px;margin:4px 0 8px;border:1px solid #ccc;border-radius:6px;font-size:15px;background:#fff}
+button.primary{background:#1f4e79;color:#fff;border:0;padding:12px;width:100%;border-radius:6px;font-size:16px;font-weight:500;cursor:pointer}
+button.secondary{background:#eef3f8;color:#1f4e79;border:1px solid #1f4e79;padding:10px;width:100%;border-radius:6px;font-size:14px;margin-bottom:8px;cursor:pointer}
+button.small{padding:6px 10px;font-size:13px;margin-top:6px;border:1px solid #1f4e79;background:#fff;color:#1f4e79;border-radius:5px;margin-right:6px;cursor:pointer}
+button.danger{border-color:#d9534f;color:#d9534f}
+.photo-btn{display:block;text-align:center;background:#eef3f8;color:#1f4e79;border:1px dashed #1f4e79;padding:10px;border-radius:6px;margin:6px 0 8px;font-size:14px;font-weight:500;cursor:pointer}
+.tag{display:inline-block;padding:2px 8px;border-radius:10px;font-size:12px;background:#e5e9ef;font-weight:500}
+.critical{background:#f8d7da;color:#842029}
+.high{background:#fff3cd;color:#664d03}
+.overdue{border-left:4px solid #d9534f}
+.row{display:flex;gap:8px}
+.row > *{flex:1}
+table{width:100%;border-collapse:collapse;font-size:14px}
+td,th{padding:8px 4px;border-bottom:1px solid #eee;text-align:left}
+</style>
+</head>
+<body>
+<header>
+  <span>CRM наружного освещения</span>
+  <button id="btnInstall" style="display:none;background:#fff;color:#1f4e79;border:0;padding:6px 10px;border-radius:6px;font-size:13px;font-weight:600">Установить</button>
+</header>
+<nav>
+  <button data-tab="requests" class="active" onclick="setTab('requests')">Заявки</button>
+  <button data-tab="defects" onclick="setTab('defects')">Дефекты</button>
+  <button data-tab="objects" onclick="setTab('objects')">Объекты</button>
+  <button data-tab="report" onclick="setTab('report')">Отчёт</button>
+</nav>
+<main id="main"></main>
+
+<script>
+const KEY = 'crm_ois_v1';
+let db = JSON.parse(localStorage.getItem(KEY) || '{"objects":[],"requests":[],"defects":[]}');
+let tab = 'requests';
+let tempPhotoName = '';
+
+const OBJ_TYPE = {PP:'ПП', BKK:'БКК', POLE:'Опора', EXT_POLE:'Выносная опора'};
+const PRIORITY = {critical:'Критичная', high:'Высокая', medium:'Средняя', low:'Низкая'};
+const REQ_STATUS = {new:'Новая', assigned:'Назначена', in_progress:'В работе', done:'Выполнена', confirmed:'Подтверждена', closed:'Закрыта', rejected:'Отклонена'};
+const DEF_STATUS = {open:'Открыт', in_progress:'В работе', fixed:'Устранён', verified:'Проверен', disputed:'Оспорен'};
+const DEF_CATEGORY = {critical:'Критичный', high:'Высокий', medium:'Средний', low:'Низкий'};
+
+const $ = id => document.getElementById(id);
+const v = id => $(id).value.trim();
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fmt = s => s ? new Date(s).toLocaleString('ru-RU', {day:'2-digit',month:'2-digit',year:'2-digit',hour:'2-digit',minute:'2-digit'}) : '';
+const opts = (map, sel) => Object.entries(map).map(([k, t]) => `<option value="${k}" ${k === sel ? 'selected' : ''}>${t}</option>`).join('');
+const objOpts = sel => db.objects.map(o => `<option value="${o.id}" ${String(o.id) === String(sel) ? 'selected' : ''}>${esc(o.code)} ${esc(o.address || '')}</option>`).join('');
+const isOverdue = (deadline, status, closed) => deadline && !closed.includes(status) && new Date(deadline) < new Date();
+
+function save() {
+  localStorage.setItem(KEY, JSON.stringify(db));
+  render();
+}
+
+function setTab(t) {
+  tab = t;
+  tempPhotoName = '';
+  render();
+}
+
+function setStatus(col, id, val) {
+  const item = db[col].find(x => x.id === id);
+  if (item) { item.status = val; save(); }
+}
+
+function delItem(col, id) {
+  if (!confirm('Удалить запись?')) return;
+  db[col] = db[col].filter(x => x.id !== id);
+  save();
+}
+
+function render() {
+  document.querySelectorAll('nav button').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
+  const views = {objects: viewObjects, requests: viewRequests, defects: viewDefects, report: viewReport};
+  $('main').innerHTML = views[tab]();
+}
+
+function getGeo() {
+  if (!navigator.geolocation) return alert('Геолокация не поддерживается браузером');
+  navigator.geolocation.getCurrentPosition(
+    pos => {
+      $('o_lat').value = pos.coords.latitude.toFixed(6);
+      $('o_lon').value = pos.coords.longitude.toFixed(6);
+    },
+    err => alert('Не удалось получить координаты: ' + err.message),
+    {enableHighAccuracy: true, timeout: 10000}
+  );
+}
+
+function viewObjects() {
+  const list = db.objects.slice().reverse().map(o => `
+    <div class="card">
+      <b>${esc(o.code)}</b> <span class="tag">${OBJ_TYPE[o.type] || o.type}</span>
+      <div>${esc(o.address)}</div>
+      ${o.lat && o.lon ? `<small>GPS: ${o.lat}, ${o.lon} · <a href="https://yandex.ru{o.lon},${o.lat}&z=17" target="_blank">На карте</a></small>` : ''}
+      <div><button class="small danger" onclick="delItem('objects','${o.id}')">Удалить</button></div>
+    </div>`).join('');
+  return `
+    <div class="card"><h3>Новый объект</h3>
+      <input id="o_code" placeholder="Код (ОП-045, БКК-12, ПП-03)">
+      <select id="o_type">${opts(OBJ_TYPE, 'POLE')}</select>
+      <input id="o_addr" placeholder="Адрес / привязка">
+      <div class="row">
+        <input id="o_lat" placeholder="Широта" inputmode="decimal">
+        <input id="o_lon" placeholder="Долгота" inputmode="decimal">
+      </div>
+      <button type="button" class="secondary" onclick="getGeo()">Определить мои координаты</button>
+      <button class="primary" onclick="addObject()">Добавить объект</button>
+    </div>${list || '<p style="text-align:center;color:#666">Объектов пока нет</p>'}`;
+}
+
+function addObject() {
+  const code = v('o_code');
+  if (!code) return alert('Укажите код объекта');
+  db.objects.push({
+    id: uid(), code, type: v('o_type'), address: v('o_addr'),
+    lat: parseFloat(v('o_lat')) || null, lon: parseFloat(v('o_lon')) || null
+  });
+  save();
+}
+
+function fillReqAddr(objId) {
+  const obj = db.objects.find(o => o.id === objId);
+  if (obj && obj.address && !v('r_addr')) $('r_addr').value = obj.address;
+}
+
+function viewRequests() {
+  const closed = ['closed', 'done', 'confirmed', 'rejected'];
+  const list = db.requests.slice().reverse().map(r => {
+    const od = isOverdue(r.deadline, r.status, closed);
+    const obj = db.objects.find(o => o.id === r.object_id);
+    return `
+      <div class="card ${od ? 'overdue' : ''}">
+        <span class="tag ${r.priority}">${PRIORITY[r.priority]}</span>
+<b>${esc(r.portal_number || 'б/н')}</b> ${obj ? `<span class="tag">${esc(obj.code)}</span>` : ''}
+        <div style="margin-top:4px">${esc(r.description)}</div>
+        <small>${esc(r.address)} ${r.deadline ? '· срок: ' + fmt(r.deadline) : ''} ${od ? '· ПРОСРОЧЕНА' : ''}</small>
+        <select onchange="setStatus('requests','${r.id}',this.value)">${opts(REQ_STATUS, r.status)}</select>
+        <button class="small danger" onclick="delItem('requests','${r.id}')">Удалить</button>
+      </div>`;
+  }).join('');
+  return `
+    <div class="card"><h3>Новая заявка</h3>
+      <input id="r_num" placeholder="Номер заявки на портале">
+      <select id="r_obj" onchange="fillReqAddr(this.value)"><option value="">— без привязки к объекту —</option>${objOpts()}</select>
+      <input id="r_addr" placeholder="Адрес">
+      <textarea id="r_desc" rows="2" placeholder="Описание неисправности"></textarea>
+      <select id="r_pri">${opts(PRIORITY, 'medium')}</select>
+      <small>Срок выполнения:</small>
+      <input id="r_dead" type="datetime-local">
+      <button class="primary" onclick="addRequest()">Создать заявку</button>
+    </div>${list || '<p style="text-align:center;color:#666">Заявок пока нет</p>'}`;
+}
+
+function addRequest() {
+  const desc = v('r_desc');
+  if (!desc) return alert('Введите описание заявки');
+  db.requests.push({
+    id: uid(),
+    portal_number: v('r_num'),
+    object_id: v('r_obj'),
+    address: v('r_addr'),
+    description: desc,
+    priority: v('r_pri'),
+    status: 'new',
+    deadline: v('r_dead'),
+    created_at: new Date().toISOString()
+  });
+  save();
+}
+
+function savePhotoToPhone(file, objectCode) {
+  const cleanCode = (objectCode || 'OBJ').replace(/[^a-zA-Zа-яА-Я0-9_-]/g, '_');
+  const now = new Date();
+  const pad = n => String(n).padStart(2, '0');
+  const stamp = `${now.getFullYear()}-${pad(now.getMonth()+1)}-${pad(now.getDate())}_${pad(now.getHours())}-${pad(now.getMinutes())}-${pad(now.getSeconds())}`;
+  const ext = (file.name && file.name.includes('.') ? file.name.split('.').pop() : 'jpg').toLowerCase();
